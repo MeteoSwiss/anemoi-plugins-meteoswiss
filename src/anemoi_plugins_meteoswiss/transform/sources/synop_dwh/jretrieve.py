@@ -271,7 +271,16 @@ def _stations_to_argv(stations: dict[str, Any]) -> list[str]:
     val = stations[key]
 
     if key == "group":
-        return ["-a", f"stn_group_id,{val}"]
+        # jretrievedwh distinguishes group NAME (`stn_group`, e.g. "smn") from
+        # numeric group ID (`stn_group_id`, e.g. "1,2,3,4"). Passing a name under
+        # stn_group_id fails with "Could not parse locationGroupIdsTx", so pick the
+        # selector from whether every token is numeric.
+        if isinstance(val, (list, tuple)):
+            tokens = [str(v).strip() for v in val]
+        else:
+            tokens = [t.strip() for t in str(val).split(",") if t.strip()]
+        selector = "stn_group_id" if tokens and all(t.isdigit() for t in tokens) else "stn_group"
+        return ["-a", f"{selector},{','.join(tokens)}"]
     if key == "locations":
         if isinstance(val, str):
             val = [v for v in val.split(",") if v]

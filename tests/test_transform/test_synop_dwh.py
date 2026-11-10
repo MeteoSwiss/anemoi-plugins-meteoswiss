@@ -172,7 +172,7 @@ def test_jretrieve_argv_translation_for_each_station_selection_mode():
         _stations_to_argv,
     )
 
-    assert _stations_to_argv({"group": "smn"}) == ["-a", "stn_group_id,smn"]
+    assert _stations_to_argv({"group": "smn"}) == ["-a", "stn_group,smn"]
     assert _stations_to_argv({"locations": ["BAS", "BER"]}) == ["-i", "nat_abbr,BAS,BER"]
     assert _stations_to_argv({"bbox": [45.8, 47.9, 5.9, 10.5]}) == [
         "-l", "45.8,47.9,5.9,10.5"

@@ -60,8 +60,9 @@ def test_as_datetime_from_string_and_datetime():
 # --- _stations_to_argv -----------------------------------------------------
 
 def test_stations_to_argv_group():
-    # evalml selector: group maps to stn_group_id (our recipes use `group: smn`).
-    assert jr._stations_to_argv({"group": "smn"}) == ["-a", "stn_group_id,smn"]
+    # A group NAME maps to `stn_group`; numeric IDs map to `stn_group_id`.
+    assert jr._stations_to_argv({"group": "smn"}) == ["-a", "stn_group,smn"]
+    assert jr._stations_to_argv({"group": "1,2,3,4"}) == ["-a", "stn_group_id,1,2,3,4"]
 
 
 def test_stations_to_argv_locations_from_list():

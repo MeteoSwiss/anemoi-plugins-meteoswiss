@@ -34,11 +34,11 @@ def _rot_to_geo(
         np.cos(pollat) * np.sin(rlat) - np.sin(pollat) * np.cos(rlat) * np.cos(rlon),
         # TODO: Look into whether this fix below is needed. Code above may produce
         # mirrored longitude when it comes to actual coordinates.
-        #np.sin(pollat) * np.cos(rlat) * np.cos(rlon) - np.cos(pollat) * np.sin(rlat),
+        # np.sin(pollat) * np.cos(rlat) * np.cos(rlon) - np.cos(pollat) * np.sin(rlat),
     )
     lon = np.degrees(dlon_rad) + pollon_deg
     # TODO See above.
-    #lon = np.degrees(dlon_rad) + pollon_deg - 180.0
+    # lon = np.degrees(dlon_rad) + pollon_deg - 180.0
     return lat, ((lon + 180) % 360) - 180
 
 
@@ -80,7 +80,7 @@ class IconRemapToRegLatLon(Filter):
         self._invalid_t = torch.as_tensor(~self.valid_mask, dtype=torch.bool, device=self.device)
 
         LOG.info("Using new on-GPU iconremap implementation for regridding. Device is %s.", self.device)
-        
+
         np_lon = float(coeffs.attrs["north_pole_lon"])
         np_lat = float(coeffs.attrs["north_pole_lat"])
         xmin = float(coeffs.attrs["xmin"])
@@ -116,7 +116,9 @@ class IconRemapToRegLatLon(Filter):
         result = []
         for i in range(0, len(fields), self.fields_per_chunk):
             chunk = fields[i : i + self.fields_per_chunk]
-            regridded = self._remap_batch(np.stack([f.to_numpy(flatten=True) for f in chunk], axis=0))  # (n_chunk, ny*nx)
+            regridded = self._remap_batch(
+                np.stack([f.to_numpy(flatten=True) for f in chunk], axis=0)
+            )  # (n_chunk, ny*nx)
             for field, r in zip(chunk, regridded):
                 result.append(
                     new_field_from_latitudes_longitudes(

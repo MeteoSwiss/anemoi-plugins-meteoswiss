@@ -48,6 +48,7 @@ MIRRORED_LON = pytest.mark.xfail(
     strict=True,
 )
 
+
 def _write_weights(path, indices=INDICES, weights=WEIGHTS, ny=NY, nx=NX, pollon=POLLON, pollat=POLLAT):
     ds = xr.Dataset(
         {

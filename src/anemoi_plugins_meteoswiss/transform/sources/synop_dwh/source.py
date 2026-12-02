@@ -46,7 +46,8 @@ _PHYS_RANGE: dict[str, tuple[float, float]] = {
     "fkl010z0": (0.0, 100.0),     # m/s, 10 m wind speed
     "dkl010z0": (0.0, 360.0),     # deg, 10 m wind direction
 }
-# Per-station fields sampled at the nearest ICON-CH1 cell (tabular layout only).
+# Per-station fields sampled at the nearest ICON-CH1 cell. grid_index/distance are
+# tabular-only; lsm/z are also available in the gridded layout (tiled over time).
 GRID_FIELD_CHOICES = {"lsm", "z", "grid_index", "distance"}
 
 # SwissMetNet stations carry an official WMO-synop WIGOS id (Swiss block 06,
@@ -156,8 +157,19 @@ class SynopDwhSource(Source):
         unknown = set(self.grid_fields) - GRID_FIELD_CHOICES
         if unknown:
             raise ValueError(f"Unknown grid_fields {sorted(unknown)}; choose from {sorted(GRID_FIELD_CHOICES)}.")
-        if self.grid_fields and layout != "tabular":
-            raise ValueError("grid_fields are only supported with layout='tabular'.")
+        # grid_index / distance are cell indices into the ICON-CH1 grid and only
+        # make sense in the tabular layout. lsm / z are static per-station scalars
+        # (land fraction and model orography x g at the station's nearest cell) and
+        # are emitted in the gridded layout too, tiled over time like `stalt`, so a
+        # sparse gridded build can carry the same static fields as its tabular twin.
+        if layout != "tabular":
+            gridded_grid_fields = {"lsm", "z"}
+            bad = set(self.grid_fields) - gridded_grid_fields
+            if bad:
+                raise ValueError(
+                    f"grid_fields {sorted(bad)} are only supported with layout='tabular'; "
+                    f"the gridded layout supports only {sorted(gridded_grid_fields)}."
+                )
         self.grid: dict[str, Any] = grid or {"icon": {"path": ICON_GRID_PATH}}
         self.extpar_path: str = extpar_path or ICON_EXTPAR_PATH
 
@@ -467,6 +479,14 @@ class SynopDwhSource(Source):
         if self.include_altitude:
             stalt = np.tile(catalog.elevation.astype(np.float32), (n_t, 1))
             data_vars["stalt"] = (("time", "station"), stalt)
+
+        # Static per-station grid fields (lsm, z) sampled at the nearest ICON-CH1
+        # cell, tiled over time so they ride through as station-invariant variables
+        # — the gridded counterpart of the tabular layout's grid_fields. (In the
+        # gridded layout only lsm/z are permitted; see the __init__ guard.)
+        for name in self.grid_fields:
+            vals = self.station_grid_fields[name].astype(np.float32)
+            data_vars[name] = (("time", "station"), np.tile(vals, (n_t, 1)))
 
         # Attach CF-ish attributes so the xarray flavour guesser picks the dims.
         ds = xr.Dataset(data_vars=data_vars, coords=coords)

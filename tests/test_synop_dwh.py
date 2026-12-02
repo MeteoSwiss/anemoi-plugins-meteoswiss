@@ -267,6 +267,25 @@ def test_source_rejects_invalid_use_limitation():
         _make_source(use_limitation=35)
 
 
+# --- grid_fields layout gating ---------------------------------------------
+
+def test_grid_fields_lsm_z_allowed_in_gridded_layout():
+    src = _make_source(layout="gridded", grid_fields=["lsm", "z"])
+    assert src.grid_fields == ["lsm", "z"]
+
+
+def test_grid_fields_index_distance_rejected_in_gridded_layout():
+    with pytest.raises(ValueError, match="only supported with layout='tabular'"):
+        _make_source(layout="gridded", grid_fields=["grid_index"])
+
+
+def test_grid_fields_all_allowed_in_tabular_layout():
+    src = _make_source(
+        layout="tabular", grid_fields=["lsm", "z", "grid_index", "distance"]
+    )
+    assert src.grid_fields == ["lsm", "z", "grid_index", "distance"]
+
+
 # --- StationCatalog.from_meta ----------------------------------------------
 
 def _sample_meta():

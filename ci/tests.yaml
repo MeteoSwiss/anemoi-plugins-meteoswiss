@@ -49,6 +49,7 @@ stages:
     - |
       banner "Install uv"
       export UV_CACHE_DIR="$SCRATCH/.cache/uv"  # wheel cache, persistent across pipelines
+      export UV_PYTHON_PREFERENCE=only-managed  # system python on balfrin lacks sqlite3
       export HOME="$PWD/home"
       export PATH="$PWD/.local/bin:$PATH"
       # uv: bare metal assumes a user-managed env, so we install it ourselves

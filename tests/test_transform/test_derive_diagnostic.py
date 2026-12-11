@@ -1,40 +1,61 @@
-import functools
-from pathlib import Path
-
-import earthkit.data as ekd
 import numpy as np
 import pytest
 import xarray as xr
-from anemoi.transform.fields import new_field_from_numpy
 from anemoi.transform.fields import new_fieldlist_from_list
+from earthkit.data.core.metadata import RawMetadata
+from earthkit.data.sources.array_list import ArrayField
 from earthkit.meteo.thermo import relative_humidity_from_dewpoint
 from earthkit.meteo.thermo import wet_bulb_temperature_from_dewpoint
 from earthkit.meteo.thermo import wet_bulb_temperature_from_specific_humidity
 
 from anemoi_plugins_meteoswiss.transform.filters import DeriveDiagnostic
 
+# Points of the random synthetic fields. The filter never looks at the grid, so
+# the fields are plain in-memory arrays rather than GRIB on the 1.15M-point
+# ICON-CH1 grid, which made these tests slow.
+_N_RANDOM = 1000
 
-def _synthetic_components(data_dir):
-    template = ekd.from_source("file", str(data_dir / "iaf2025010100")).sel(shortName="T_2M")[0]
 
+class _ArrayField(ArrayField):
+    # earthkit-data's ArrayField.shape asks the metadata's geography first,
+    # which is None for RawMetadata, and crashes before falling back to the array.
+    @property
+    def shape(self):
+        return self._array.shape
+
+
+def _field(values, **metadata):
+    """An in-memory field carrying only the metadata the filter matches on.
+
+    No ``shortName``: anemoi groups the fields on all their metadata keys but
+    the matched ``param`` (and ``levelist``), so a key that differs per
+    variable would keep the inputs from being grouped together.
+    """
+    return _ArrayField(np.asarray(values, dtype=float), RawMetadata(metadata))
+
+
+def _synthetic_components():
     rng = np.random.default_rng(0)
-    n = template.to_numpy(flatten=True).size
+    n = _N_RANDOM
     u_values = rng.uniform(-20, 20, n)
     v_values = rng.uniform(-20, 20, n)
     t_values = rng.uniform(250.0, 300.0, n)
     # Dewpoint never exceeds temperature; keep it 0-20 K below.
     td_values = t_values - rng.uniform(0.0, 20.0, n)
 
-    u = new_field_from_numpy(u_values, template=template, param="10u", shortName="10u")
-    v = new_field_from_numpy(v_values, template=template, param="10v", shortName="10v")
-    t = new_field_from_numpy(t_values, template=template, param="2t", shortName="2t")
-    td = new_field_from_numpy(td_values, template=template, param="2d", shortName="2d")
-    fieldlist = new_fieldlist_from_list([u, v, t, td])
+    fieldlist = new_fieldlist_from_list(
+        [
+            _field(u_values, param="10u"),
+            _field(v_values, param="10v"),
+            _field(t_values, param="2t"),
+            _field(td_values, param="2d"),
+        ]
+    )
     return fieldlist, u_values, v_values, t_values, td_values
 
 
-def test_derive_diagnostic_all_variables(data_dir):
-    fieldlist, u_values, v_values, t_values, td_values = _synthetic_components(data_dir)
+def test_derive_diagnostic_all_variables():
+    fieldlist, u_values, v_values, t_values, td_values = _synthetic_components()
 
     diagnostics = DeriveDiagnostic(
         u_10m="10u",
@@ -65,9 +86,8 @@ def test_derive_diagnostic_all_variables(data_dir):
     np.testing.assert_allclose(by_param["RELHUM_2M"].to_numpy(flatten=True), expected_rh)
 
 
-def test_derive_diagnostic_supersaturation_capped(data_dir):
-    template = ekd.from_source("file", str(data_dir / "iaf2025010100")).sel(shortName="T_2M")[0]
-    n = template.to_numpy(flatten=True).size
+def test_derive_diagnostic_supersaturation_capped():
+    n = _N_RANDOM
     rng = np.random.default_rng(1)
     t_values = rng.uniform(250.0, 300.0, n)
     # Dewpoint up to 2 K above the temperature, as the model sometimes predicts.
@@ -75,9 +95,9 @@ def test_derive_diagnostic_supersaturation_capped(data_dir):
     sp_values = rng.uniform(70_000.0, 102_000.0, n)
     fieldlist = new_fieldlist_from_list(
         [
-            new_field_from_numpy(t_values, template=template, param="2t", shortName="2t"),
-            new_field_from_numpy(td_values, template=template, param="2d", shortName="2d"),
-            new_field_from_numpy(sp_values, template=template, param="sp", shortName="sp"),
+            _field(t_values, param="2t"),
+            _field(td_values, param="2d"),
+            _field(sp_values, param="sp"),
         ]
     )
 
@@ -95,15 +115,15 @@ def test_derive_diagnostic_supersaturation_capped(data_dir):
     np.testing.assert_allclose(
         rh[~supersaturated], relative_humidity_from_dewpoint(t_values, td_values)[~supersaturated]
     )
-    # TD_2M <= TW_2M <= T_2M, up to the GRIB packing precision of the template.
+    # TD_2M <= TW_2M <= T_2M (tolerance kept from when the fields were GRIB-packed).
     assert np.all(tw <= t_values + 1e-3) and np.all(tw >= np.minimum(td_values, t_values) - 1e-3)
     np.testing.assert_allclose(tw[supersaturated], t_values[supersaturated], atol=1e-3)
     # The dewpoint itself is passed through unchanged.
     np.testing.assert_array_equal(by_param["2d"].to_numpy(flatten=True), td_values)
 
 
-def test_derive_diagnostic_subset_of_variables(data_dir):
-    fieldlist, u_values, v_values, t_values, td_values = _synthetic_components(data_dir)
+def test_derive_diagnostic_subset_of_variables():
+    fieldlist, u_values, v_values, t_values, td_values = _synthetic_components()
 
     # Only SP_10M requested: DD_10M and RELHUM_2M are skipped, and
     # temperature/dewpoint are not matched but passed through.
@@ -123,13 +143,13 @@ def test_derive_diagnostic_subset_of_variables(data_dir):
     np.testing.assert_allclose(by_param["SP_10M"].to_numpy(flatten=True), expected_speed)
 
 
-def test_derive_diagnostic_collects_garbage_each_step(data_dir, monkeypatch):
+def test_derive_diagnostic_collects_garbage_each_step(monkeypatch):
     """Each call frees the states of the previous steps kept alive by reference cycles."""
     from anemoi_plugins_meteoswiss.transform.filters import derive_diagnostic
 
     calls = []
     monkeypatch.setattr(derive_diagnostic.gc, "collect", lambda: calls.append(1))
-    fieldlist, *_ = _synthetic_components(data_dir)
+    fieldlist, *_ = _synthetic_components()
     diagnostics = DeriveDiagnostic(u_10m="10u", v_10m="10v", variables="SP_10M")
     for _ in range(3):
         diagnostics.forward(fieldlist)
@@ -205,20 +225,18 @@ _Q_LEVELS = np.array(
 )
 
 
-@functools.cache
-def _template():
-    return ekd.from_source("file", str(Path(__file__).parent.parent / "data" / "iaf2025010100")).sel(shortName="T_2M")[
-        0
-    ]
+# The four test columns are repeated a few times, so that splitting the points
+# over threads and chunks cuts across columns.
+_N_COLUMN_POINTS = 16
 
 
 def _tiled(values):
-    """Repeat the four test columns over the whole template grid."""
-    return np.resize(np.asarray(values, dtype=float), _template().to_numpy(flatten=True).size)
+    """Repeat the four test columns over the ``_N_COLUMN_POINTS`` points."""
+    return np.resize(np.asarray(values, dtype=float), _N_COLUMN_POINTS)
 
 
 def _array_field(values, **metadata):
-    return new_field_from_numpy(_tiled(values), template=_template(), shortName=metadata["param"], **metadata)
+    return _field(_tiled(values), **metadata)
 
 
 def _vertical_fieldlist(**metadata):
@@ -466,7 +484,7 @@ def test_derive_diagnostic_cape_cin_chunks_and_threads(orography_file, vertical_
 
     variables = ["CAPE_ML", "CIN_ML", "CAPE_MU", "CIN_MU"]
     reference = _cape_cin_outputs(orography_file, vertical_grid_file, variables, n_threads=1)
-    monkeypatch.setattr(derive_diagnostic, "CAPE_CIN_CHUNK_SIZE", 100003)
+    monkeypatch.setattr(derive_diagnostic, "CAPE_CIN_CHUNK_SIZE", 5)
     chunked = _cape_cin_outputs(orography_file, vertical_grid_file, variables, n_threads=3)
     for name in variables:
         np.testing.assert_array_equal(chunked[name], reference[name])

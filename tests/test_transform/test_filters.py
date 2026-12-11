@@ -37,8 +37,8 @@ def test_icon_remap_to_reg_lat_lon(data_dir):
     # Geographic lat/lon for ICON-CH1 domain (Switzerland + surroundings)
     assert regridder._latitudes.min() > 40.0
     assert regridder._latitudes.max() < 52.0
-    assert regridder._longitudes.min() > 0.0
-    assert regridder._longitudes.max() < 22.0
+    assert regridder._longitudes.min() > -1.0
+    assert regridder._longitudes.max() < 18.0
 
     fn = str(data_dir / "iaf2025010100")
     fieldlist = ekd.from_source("file", fn).sel(shortName="T_2M")

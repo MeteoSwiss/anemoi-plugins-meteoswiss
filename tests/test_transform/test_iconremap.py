@@ -42,12 +42,6 @@ WEIGHTS = np.array(
 )
 VALID = np.array([True, True, False, True, False, True])
 
-MIRRORED_LON = pytest.mark.xfail(
-    reason="Known bug: _rot_to_geo mirrors longitudes around the pole meridian. Fix deferred "
-    "to keep output consistent with main.",
-    strict=True,
-)
-
 
 def _write_weights(path, indices=INDICES, weights=WEIGHTS, ny=NY, nx=NX, pollon=POLLON, pollat=POLLAT):
     ds = xr.Dataset(
@@ -106,7 +100,6 @@ def test_rot_to_geo_rotated_origin_maps_to_rotation_centre():
     np.testing.assert_allclose(lon, [POLLON - 180.0])
 
 
-@MIRRORED_LON
 def test_rot_to_geo_matches_pyproj_reference():
     # Reference values from pyproj (CF rotated_latitude_longitude -> EPSG:4326).
     rlon = np.array([0.0, 1.0, -1.0, 0.0, 5.0])
@@ -120,7 +113,6 @@ def test_rot_to_geo_matches_pyproj_reference():
     np.testing.assert_allclose(lon, expected_lon, atol=1e-9)
 
 
-@MIRRORED_LON
 def test_rot_to_geo_unrotated_pole_is_identity():
     rlon = np.array([-170.0, -45.0, 0.0, 30.0, 120.0])
     rlat = np.array([-60.0, -10.0, 0.0, 45.0, 80.0])

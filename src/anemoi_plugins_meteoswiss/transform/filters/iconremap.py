@@ -31,14 +31,9 @@ def _rot_to_geo(
 
     dlon_rad = np.arctan2(
         np.cos(rlat) * np.sin(rlon),
-        np.cos(pollat) * np.sin(rlat) - np.sin(pollat) * np.cos(rlat) * np.cos(rlon),
-        # TODO: Look into whether this fix below is needed. Code above may produce
-        # mirrored longitude when it comes to actual coordinates.
-        # np.sin(pollat) * np.cos(rlat) * np.cos(rlon) - np.cos(pollat) * np.sin(rlat),
+        np.sin(pollat) * np.cos(rlat) * np.cos(rlon) - np.cos(pollat) * np.sin(rlat),
     )
-    lon = np.degrees(dlon_rad) + pollon_deg
-    # TODO See above.
-    # lon = np.degrees(dlon_rad) + pollon_deg - 180.0
+    lon = np.degrees(dlon_rad) + pollon_deg - 180.0
     return lat, ((lon + 180) % 360) - 180
 
 
@@ -79,7 +74,7 @@ class IconRemapToRegLatLon(Filter):
         self._wgt_t = torch.as_tensor(self.weights, dtype=torch.float32, device=self.device)
         self._invalid_t = torch.as_tensor(~self.valid_mask, dtype=torch.bool, device=self.device)
 
-        LOG.info("Using new on-GPU iconremap implementation for regridding. Device is %s.", self.device)
+        LOG.info("Performing iconremap regridding. Device is %s.", self.device)
 
         np_lon = float(coeffs.attrs["north_pole_lon"])
         np_lat = float(coeffs.attrs["north_pole_lat"])

@@ -23,7 +23,7 @@ def _rot_to_geo(
     Uses arctan2 for correct quadrant handling in all cases.
     """
     # Convert to south pole coordinates (SP) for easier computation
-    sp_lat_deg = - pollat_deg
+    sp_lat_deg = -pollat_deg
     sp_lon_deg = pollon_deg + 180.0
 
     pollat = np.radians(sp_lat_deg)
@@ -39,19 +39,14 @@ def _rot_to_geo(
 
     # Rotate Cartesian axes
     theta = -(np.pi / 2.0 + pollat)
-    phi = -pollon 
+    phi = -pollon
 
-    x = (np.cos(theta) * np.cos(phi) * x_r +
-        np.sin(phi) * y_r +
-        np.sin(theta) * np.cos(phi) * z_r)
+    x = np.cos(theta) * np.cos(phi) * x_r + np.sin(phi) * y_r + np.sin(theta) * np.cos(phi) * z_r
 
-    y = (-np.cos(theta) * np.sin(phi) * x_r +
-        np.cos(phi) * y_r -
-        np.sin(theta) * np.sin(phi) * z_r)
-    
-    z = (-np.sin(theta) * x_r +
-        np.cos(theta) * z_r)
- 
+    y = -np.cos(theta) * np.sin(phi) * x_r + np.cos(phi) * y_r - np.sin(theta) * np.sin(phi) * z_r
+
+    z = -np.sin(theta) * x_r + np.cos(theta) * z_r
+
     # Cartesian to geographic lat/lon
     lat = np.degrees(np.arcsin(np.clip(z, -1.0, 1.0)))
     lon = np.degrees(np.arctan2(y, x))

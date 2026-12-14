@@ -7,8 +7,9 @@ and subtracted from the background, nudging it toward the observations.
 Algorithm description (applied to each variable)
 ----------------------
 1. Project the ICON grid and stations to Swiss LV95 (EPSG:2056), in km.
-2. Restrict the grid points (POIs) to the station bounding box, buffered by
-   max_dist.
+2. Exclude stations missing from the d_eff cache (step 4), then restrict the
+   grid points (POIs) to the station bounding box, buffered by max_dist, and
+   to the POIs in the cache. Both exclusions are logged as warnings.
 3. Reduce observations to the model orography with a lapse rate (T_2M, PS)
    and compute residuals at the nearest grid cell of each station.
 4. Look up the barrier- and elevation-aware effective distance d_eff of each
@@ -142,8 +143,10 @@ class NudgeTowardObservation(Filter):
         Precomputed effective distances (d_eff) for the station catalog:
         ``d_eff_poi`` (dims ``poi``, ``sta``) and ``d_eff_sta`` (dims
         ``sta_i``, ``sta``, self-distances +inf, used by the reliability
-        check). Built by ``scripts/generate_d_eff_cache.py``. A POI or
-        station missing from the cache raises ``ValueError``.
+        check). Built by ``scripts/generate_d_eff_cache.py``. A station
+        missing from the cache (e.g. one added since the cache was built) is
+        excluded from the nudging, and a POI missing from it gets no
+        correction; both are logged as warnings.
     icon_orog_file : str
         ICON extpar NetCDF, in the cell order of the forecast fields. Provides
         the cell centres (``clat``/``clon`` in radians) and the model's own
@@ -153,7 +156,10 @@ class NudgeTowardObservation(Filter):
         IDW distance-decay exponent; higher concentrates weight on the
         nearest station.
     max_dist : float
-        Station influence radius [m].
+        Station influence radius [m]. Must not exceed the max_dist the
+        d_eff cache was built with (``--max-dist`` of
+        ``scripts/generate_d_eff_cache.py``, stored as its ``MAX_DIST_KM``
+        attribute); otherwise ``ValueError`` is raised at construction.
     variable_overrides : dict, optional
         Per-variable *d_eff_file* and/or *max_dist* [m], keyed by GRIB
         shortName, e.g. ``{"U_10M": {"d_eff_file": "...", "max_dist": 20000.0}}``.
@@ -398,10 +404,10 @@ class NudgeTowardObservation(Filter):
                 "scripts/generate_d_eff_cache.py and point d_eff_file (or "
                 "variable_overrides) at it."
             )
-        ds = xr.open_dataset(path)
-        d_eff_poi_full = ds["d_eff_poi"].load()
-        d_eff_sta_full = ds["d_eff_sta"].load()
-        ds.close()
+        with xr.open_dataset(path) as ds:
+            self._check_d_eff_cache_max_dist(path, ds.attrs.get("MAX_DIST_KM"))
+            d_eff_poi_full = ds["d_eff_poi"].load()
+            d_eff_sta_full = ds["d_eff_sta"].load()
         LOG.info(
             "d_eff loaded from %s: POI x station %s, station x station %s",
             path,
@@ -417,9 +423,62 @@ class NudgeTowardObservation(Filter):
             "sta_set": set(d_eff_poi_full["sta"].values.tolist()),
         }
 
+    def _check_d_eff_cache_max_dist(self, path: Path, cache_max_dist_km) -> None:
+        """Raise if a variable using the cache at *path* has a max_dist larger
+        than the one the cache was built with (its ``MAX_DIST_KM`` attribute):
+        the generator only applies the barrier and elevation terms within its
+        own max_dist, so pairs beyond it would ignore terrain barriers. Only
+        warns if the cache does not record its max_dist."""
+        variables = [v for v, p in self._d_eff_file_by_var.items() if p == path]
+        if cache_max_dist_km is None:
+            LOG.warning(
+                "d_eff cache %s has no MAX_DIST_KM attribute; cannot check that max_dist "
+                "does not exceed the max_dist it was built with.",
+                path,
+            )
+            return
+        cache_max_dist_km = float(cache_max_dist_km)
+        # Tolerance: both values are converted from m to km.
+        too_large = [v for v in variables if self._max_dist_by_var[v] > cache_max_dist_km + 1e-6]
+        if too_large:
+            needed_m = max(self._max_dist_by_var[v] for v in too_large) * _M_PER_KM
+            raise ValueError(
+                f"max_dist {needed_m:g} m (variable(s) {too_large}) exceeds the max_dist "
+                f"{cache_max_dist_km * _M_PER_KM:g} m the d_eff cache {path} was built with: "
+                "station pairs beyond that distance would ignore terrain barriers. Lower "
+                "max_dist (or variable_overrides[...]['max_dist']), or rebuild the cache with "
+                f"scripts/generate_d_eff_cache.py --max-dist {needed_m:g}."
+            )
+
+    def _d_eff_cache(self, shortname: str) -> dict:
+        """The loaded d_eff cache configured for *shortname*."""
+        return self._d_eff_caches[self._d_eff_file_by_var[shortname]]
+
+    def _stations_in_d_eff_cache(self, df: pd.DataFrame, usable: pd.Series, shortname: str) -> pd.Series:
+        """Rows of `df` whose station is in the d_eff cache of *shortname*.
+
+        The cache is rebuilt less often than the station set changes, so a new
+        station may be missing from it. Such stations are excluded from the
+        nudging, with a warning listing the `usable` ones among them.
+        """
+        cache = self._d_eff_cache(shortname)
+        in_cache = pd.Series(df.index.isin(list(cache["sta_set"])), index=df.index)
+        missing = usable & ~in_cache
+        if missing.any():
+            LOG.warning(
+                "'%s': excluding %d station(s) not in the d_eff cache %s: %s. "
+                "Rebuild the cache with scripts/generate_d_eff_cache.py to nudge with them.",
+                shortname,
+                int(missing.sum()),
+                self._d_eff_file_by_var[shortname],
+                df.index[missing].tolist(),
+            )
+        return in_cache
+
     def _get_d_eff_poi(self, shortname: str, dom_idx: np.ndarray, sta_ids: list) -> xr.DataArray:
         """POI<->station d_eff for the given POIs and stations, from the cache
-        configured for *shortname*."""
+        configured for *shortname*. `_nudge_field` only passes POIs and
+        stations that are in the cache; the checks below guard that."""
         d_eff_file = self._d_eff_file_by_var[shortname]
         cache = self._d_eff_caches[d_eff_file]
         missing_poi = set(dom_idx) - cache["poi_set"]
@@ -492,6 +551,8 @@ class NudgeTowardObservation(Filter):
                 continue
 
             corrected = self._nudge_field(field, stations, shortname, ecmwf_name, ref_time, held_out_stations)
+            if corrected is None:
+                continue
             nudged[shortname] = new_field_from_numpy(
                 corrected,
                 template=field,
@@ -571,9 +632,10 @@ class NudgeTowardObservation(Filter):
         ecmwf_name: str,
         ref_time=None,
         held_out_stations: Optional[pd.DataFrame] = None,
-    ) -> np.ndarray:
+    ) -> Optional[np.ndarray]:
         """Nudge a single field toward the station observations; return the
-        corrected 1-D array.
+        corrected 1-D array, or ``None`` if no station or POI is usable (the
+        field is then left unchanged).
 
         ``ref_time`` and ``held_out_stations`` are only used for the
         diagnostics files.
@@ -583,7 +645,16 @@ class NudgeTowardObservation(Filter):
         max_dist = self._max_dist_by_var[shortname]
 
         # ── Valid stations ─────────────────────────────────────────────────
+        # Filter before computing the POI domain below: a station missing from
+        # the cache must not widen the domain beyond the cache's POIs.
         valid = self._usable_stations(stations, ecmwf_name, shortname, log=True)
+        valid &= self._stations_in_d_eff_cache(stations, valid, shortname)
+        if not valid.any():
+            LOG.warning(
+                "No usable station for '%s' (observation, elevation where needed, and d_eff cache entry), skipping",
+                shortname,
+            )
+            return None
         st_lat = stations.loc[valid, "latitude"].to_numpy()
         st_lon = stations.loc[valid, "longitude"].to_numpy()
         st_obs = stations.loc[valid, ecmwf_name].to_numpy()
@@ -608,6 +679,21 @@ class NudgeTowardObservation(Filter):
             & (grid_xy[:, 1] <= sta_y_max)
         )
         dom_idx = np.where(dom_mask)[0]
+        # POIs missing from the cache (e.g. a cache built with a smaller
+        # max_dist or fewer stations) get no correction.
+        in_cache = pd.Index(dom_idx).isin(self._d_eff_cache(shortname)["poi_index"])
+        if not in_cache.all():
+            LOG.warning(
+                "'%s': %d/%d grid cell(s) of the nudging domain are not in the d_eff cache %s and get no correction",
+                shortname,
+                int((~in_cache).sum()),
+                len(dom_idx),
+                self._d_eff_file_by_var[shortname],
+            )
+            dom_idx = dom_idx[in_cache]
+        if len(dom_idx) == 0:
+            LOG.warning("No grid cell of the nudging domain for '%s' is in the d_eff cache, skipping", shortname)
+            return None
         poi_xy = grid_xy[dom_idx]
         n_poi = len(dom_idx)
 

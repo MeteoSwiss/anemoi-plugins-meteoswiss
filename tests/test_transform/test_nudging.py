@@ -399,3 +399,190 @@ def test_nudge_field_writes_diagnostics(tmp_path):
     )
     assert ds.attrs["variable"] == "T_2M"
     assert ds.sizes["qc_station"] == 0
+
+
+def _make_nudge_setup(tmp_path, cache_sta_ids, cache_poi_mask=None):
+    """A filter on a 15 x 15 grid around 8E/47N (flat 500 m orography) whose
+    d_eff cache (plain Euclidean distances) holds only *cache_sta_ids*, and
+    only the POIs selected by *cache_poi_mask* (default: all). Returns the
+    filter, the field and the station DataFrame (cache stations + "NEW")."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import pandas as pd
+    from scipy.spatial import cKDTree
+
+    obs = tmp_path / "obs.parquet"
+    obs.touch()
+    transformer = _make_mock_transformer()
+
+    lon_g, lat_g = np.meshgrid(np.linspace(7.8, 8.2, 15), np.linspace(46.9, 47.1, 15))
+    lon_icon, lat_icon = lon_g.ravel(), lat_g.ravel()
+    gx, gy = transformer.transform(lon_icon, lat_icon)
+    grid_xy = np.c_[gx, gy] / 1000.0
+
+    # "NEW" lies north of the others, so it widens the POI domain.
+    stations = pd.DataFrame(
+        {
+            "latitude": [47.00, 47.02, 46.98, 47.01, 47.09],
+            "longitude": [8.00, 8.02, 7.98, 8.05, 8.10],
+            "elevation": [500.0] * 5,
+            "2t": [280.0, 280.2, 279.8, 280.1, 285.0],
+        },
+        index=pd.Index(["AAA", "BBB", "CCC", "DDD", "NEW"], name="station"),
+    )
+
+    cache_st = stations.loc[cache_sta_ids]
+    sx, sy = transformer.transform(cache_st["longitude"].to_numpy(), cache_st["latitude"].to_numpy())
+    sta_xy = np.c_[sx, sy] / 1000.0
+    poi_ids = np.arange(len(lon_icon))
+    if cache_poi_mask is not None:
+        poi_ids = poi_ids[cache_poi_mask]
+    d_poi = np.sqrt(((grid_xy[poi_ids, None, :] - sta_xy[None, :, :]) ** 2).sum(axis=-1)).astype(np.float32)
+    d_eff_poi_full = xr.DataArray(d_poi, dims=["poi", "sta"], coords={"poi": poi_ids, "sta": list(cache_sta_ids)})
+    cache = _make_mock_d_eff_sta_cache(list(cache_sta_ids), sta_xy) | {
+        "d_eff_poi_full": d_eff_poi_full,
+        "poi_index": pd.Index(poi_ids),
+        "sta_index": pd.Index(cache_sta_ids),
+        "poi_set": set(poi_ids.tolist()),
+    }
+
+    with (
+        patch.object(NudgeTowardObservation, "_load_icon_orog"),
+        patch.object(NudgeTowardObservation, "_project_icon_grid"),
+        patch.object(NudgeTowardObservation, "_load_d_eff_cache", return_value=cache),
+    ):
+        filt = NudgeTowardObservation(
+            obs_path=str(obs), **NUDGE_PATHS, nudge_variables=["T_2M"], use_reliability_check=True
+        )
+    filt._lat_icon, filt._lon_icon = lat_icon, lon_icon
+    filt._icon_orog = np.full(len(lon_icon), 500.0, dtype=np.float32)
+    filt._wgs84_to_lv95 = transformer
+    filt._grid_xy_km = grid_xy
+    filt._grid_tree = cKDTree(grid_xy)
+
+    field = SimpleNamespace(values=np.full(len(lon_icon), 281.0, dtype=np.float32))
+    return filt, field, stations
+
+
+def test_nudge_field_excludes_station_missing_from_d_eff_cache(tmp_path, caplog):
+    """A station that is not in the d_eff cache (e.g. new since the cache was
+    built) is excluded with a warning instead of raising; the other stations
+    are nudged exactly as if it were absent."""
+    filt, field, stations = _make_nudge_setup(tmp_path, ["AAA", "BBB", "CCC", "DDD"])
+
+    with caplog.at_level("WARNING"):
+        corrected = filt._nudge_field(field, stations, "T_2M", "2t")
+
+    assert "not in the d_eff cache" in caplog.text and "NEW" in caplog.text
+    expected = filt._nudge_field(field, stations.drop(index=["NEW"]), "T_2M", "2t")
+    np.testing.assert_array_equal(corrected, expected)
+    assert np.abs(field.values - corrected).max() > 0
+
+
+def test_nudge_field_pois_missing_from_d_eff_cache_get_no_correction(tmp_path, caplog):
+    """POIs of the nudging domain that are not in the d_eff cache are left
+    unchanged, with a warning, instead of raising."""
+    n_cells = 15 * 15
+    cache_poi_mask = np.arange(n_cells) % 2 == 0
+    filt, field, stations = _make_nudge_setup(tmp_path, ["AAA", "BBB", "CCC", "DDD"], cache_poi_mask)
+
+    with caplog.at_level("WARNING"):
+        corrected = filt._nudge_field(field, stations.drop(index=["NEW"]), "T_2M", "2t")
+
+    assert f"{(~cache_poi_mask).sum()}/{n_cells} grid cell(s)" in caplog.text
+    np.testing.assert_array_equal(corrected[~cache_poi_mask], field.values[~cache_poi_mask])
+    assert np.abs(field.values[cache_poi_mask] - corrected[cache_poi_mask]).max() > 0
+
+
+def test_nudge_field_skips_variable_without_usable_station(tmp_path, caplog):
+    """_nudge_field returns None, with a warning, when no station is usable:
+    all missing from the d_eff cache, or all without elevation for a variable
+    with an elevation correction."""
+    filt, field, stations = _make_nudge_setup(tmp_path, ["AAA", "BBB", "CCC", "DDD"])
+
+    with caplog.at_level("WARNING"):
+        assert filt._nudge_field(field, stations.loc[["NEW"]], "T_2M", "2t") is None
+        assert filt._nudge_field(field, stations.assign(elevation=np.nan), "T_2M", "2t") is None
+    assert caplog.text.count("No usable station for 'T_2M'") == 2
+
+
+def _write_d_eff_cache_file(path, max_dist_km=None):
+    """A minimal d_eff cache NetCDF (2 POIs, 2 stations), with a MAX_DIST_KM
+    attribute unless *max_dist_km* is None."""
+    sta = ["AAA", "BBB"]
+    ds = xr.Dataset(
+        {
+            "d_eff_poi": (("poi", "sta"), np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)),
+            "d_eff_sta": (("sta_i", "sta"), np.array([[np.inf, 5.0], [5.0, np.inf]], dtype=np.float32)),
+        },
+        coords={"poi": [0, 1], "sta": sta, "sta_i": sta},
+    )
+    if max_dist_km is not None:
+        ds.attrs["MAX_DIST_KM"] = max_dist_km
+    ds.to_netcdf(path)
+    return str(path)
+
+
+def _make_filter_with_cache_files(tmp_path, **kwargs):
+    from unittest.mock import patch
+
+    obs = tmp_path / "obs.parquet"
+    obs.touch()
+    with (
+        patch.object(NudgeTowardObservation, "_load_icon_orog"),
+        patch.object(NudgeTowardObservation, "_project_icon_grid"),
+    ):
+        return NudgeTowardObservation(obs_path=str(obs), icon_orog_file="icon_orog.nc", **kwargs)
+
+
+@pytest.mark.parametrize("max_dist", [30000.0, 20000.0])
+def test_d_eff_cache_max_dist_not_exceeded_loads(tmp_path, max_dist):
+    """A max_dist equal to or smaller than the cache's MAX_DIST_KM is accepted,
+    and the cache content is loaded unchanged."""
+    cache = _write_d_eff_cache_file(tmp_path / "d_eff.nc", max_dist_km=30.0)
+    filt = _make_filter_with_cache_files(tmp_path, d_eff_file=cache, max_dist=max_dist)
+
+    loaded = filt._d_eff_caches[filt._d_eff_file_by_var["T_2M"]]
+    np.testing.assert_array_equal(loaded["d_eff_poi_full"].values, [[1.0, 2.0], [3.0, 4.0]])
+    assert loaded["sta_set"] == {"AAA", "BBB"}
+
+
+def test_d_eff_cache_max_dist_exceeded_raises(tmp_path):
+    """A max_dist larger than the cache's MAX_DIST_KM raises at construction."""
+    cache = _write_d_eff_cache_file(tmp_path / "d_eff.nc", max_dist_km=30.0)
+    with pytest.raises(ValueError, match=r"max_dist 50000 m .* exceeds the max_dist 30000 m"):
+        _make_filter_with_cache_files(tmp_path, d_eff_file=cache, max_dist=50000.0)
+
+
+def test_d_eff_cache_max_dist_exceeded_by_variable_override_raises(tmp_path):
+    """A variable_overrides max_dist larger than the MAX_DIST_KM of that
+    variable's own cache raises; other variables and caches are unaffected."""
+    default_cache = _write_d_eff_cache_file(tmp_path / "d_eff.nc", max_dist_km=50.0)
+    wind_cache = _write_d_eff_cache_file(tmp_path / "d_eff_wind.nc", max_dist_km=20.0)
+
+    with pytest.raises(ValueError, match=r"\['U_10M'\]"):
+        _make_filter_with_cache_files(
+            tmp_path,
+            d_eff_file=default_cache,
+            max_dist=50000.0,
+            nudge_variables=["T_2M", "U_10M"],
+            variable_overrides={"U_10M": {"d_eff_file": wind_cache, "max_dist": 25000.0}},
+        )
+    # Within the wind cache's radius: accepted.
+    _make_filter_with_cache_files(
+        tmp_path,
+        d_eff_file=default_cache,
+        max_dist=50000.0,
+        nudge_variables=["T_2M", "U_10M"],
+        variable_overrides={"U_10M": {"d_eff_file": wind_cache, "max_dist": 20000.0}},
+    )
+
+
+def test_d_eff_cache_without_max_dist_attribute_warns(tmp_path, caplog):
+    """A cache without MAX_DIST_KM (older files) is loaded with a warning."""
+    cache = _write_d_eff_cache_file(tmp_path / "d_eff.nc", max_dist_km=None)
+    with caplog.at_level("WARNING"):
+        filt = _make_filter_with_cache_files(tmp_path, d_eff_file=cache, max_dist=50000.0)
+    assert "no MAX_DIST_KM attribute" in caplog.text
+    assert filt._d_eff_caches

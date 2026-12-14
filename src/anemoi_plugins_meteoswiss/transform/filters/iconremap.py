@@ -22,18 +22,40 @@ def _rot_to_geo(
 
     Uses arctan2 for correct quadrant handling in all cases.
     """
-    pollat = np.radians(pollat_deg)
-    rlon = np.radians(rlon_deg)
-    rlat = np.radians(rlat_deg)
+    # Convert to south pole coordinates (SP) for easier computation
+    sp_lat_deg = - pollat_deg
+    sp_lon_deg = pollon_deg + 180.0
 
-    sin_lat = np.sin(pollat) * np.sin(rlat) + np.cos(pollat) * np.cos(rlat) * np.cos(rlon)
-    lat = np.degrees(np.arcsin(np.clip(sin_lat, -1.0, 1.0)))
+    pollat = np.radians(sp_lat_deg)
+    pollon = np.radians(sp_lon_deg)
 
-    dlon_rad = np.arctan2(
-        np.cos(rlat) * np.sin(rlon),
-        - np.cos(pollat) * np.sin(rlat) +  np.sin(pollat) * np.cos(rlat) * np.cos(rlon) 
-    )
-    lon = np.degrees(dlon_rad) + pollon_deg - 180.0
+    rlat_rad = np.radians(rlat_deg)
+    rlon_rad = np.radians(rlon_deg)
+
+    # Rotated spherical to rotated Cartesian
+    x_r = np.cos(rlat_rad) * np.cos(rlon_rad)
+    y_r = np.cos(rlat_rad) * np.sin(rlon_rad)
+    z_r = np.sin(rlat_rad)
+
+    # Rotate Cartesian axes
+    theta = -(np.pi / 2.0 + pollat)
+    phi = -pollon 
+
+    x = (np.cos(theta) * np.cos(phi) * x_r +
+        np.sin(phi) * y_r +
+        np.sin(theta) * np.cos(phi) * z_r)
+
+    y = (-np.cos(theta) * np.sin(phi) * x_r +
+        np.cos(phi) * y_r -
+        np.sin(theta) * np.sin(phi) * z_r)
+    
+    z = (-np.sin(theta) * x_r +
+        np.cos(theta) * z_r)
+ 
+    # Cartesian to geographic lat/lon
+    lat = np.degrees(np.arcsin(np.clip(z, -1.0, 1.0)))
+    lon = np.degrees(np.arctan2(y, x))
+
     return lat, ((lon + 180) % 360) - 180
 
 

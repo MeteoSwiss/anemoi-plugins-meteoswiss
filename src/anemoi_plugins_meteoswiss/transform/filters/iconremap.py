@@ -31,7 +31,7 @@ def _rot_to_geo(
 
     dlon_rad = np.arctan2(
         np.cos(rlat) * np.sin(rlon),
-        np.sin(pollat) * np.cos(rlat) * np.cos(rlon) - np.cos(pollat) * np.sin(rlat),
+        - np.cos(pollat) * np.sin(rlat) +  np.sin(pollat) * np.cos(rlat) * np.cos(rlon) 
     )
     lon = np.degrees(dlon_rad) + pollon_deg - 180.0
     return lat, ((lon + 180) % 360) - 180

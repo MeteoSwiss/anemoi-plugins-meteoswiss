@@ -39,7 +39,9 @@ and the domain buffer use the full max_dist.
 """
 
 import logging
+import threading
 from pathlib import Path
+from typing import Callable
 from typing import Optional
 from typing import Union
 
@@ -75,6 +77,43 @@ _M_PER_KM = 1000.0
 _MAD_TO_STD = 1.4826
 # Stations below this reliability are counted as flagged in the log.
 _FLAG_RELIABILITY = 0.5
+
+# Static data read from files (extpar orography, projected grid, d_eff caches),
+# shared by all NudgeTowardObservation instances of the process. Several
+# instances exist when the filter runs once per input time (see
+# PerValidTime); without sharing, each would load its own copy of a d_eff
+# cache of over 1 GB. Keyed by file path, modification time and size, so that
+# a changed file is read again. The shared arrays are made read-only.
+_STATIC_CACHE: dict = {}
+_STATIC_CACHE_LOCK = threading.Lock()
+
+
+def _static_cache_key(kind: str, path: Path) -> tuple:
+    resolved = Path(path).resolve()
+    stat = resolved.stat()
+    return (kind, str(resolved), stat.st_mtime_ns, stat.st_size)
+
+
+def _cached_static(kind: str, path: Path, loader: Callable[[], object]) -> object:
+    """Return the static data of *kind* read from *path*, loading it once per process."""
+    key = _static_cache_key(kind, path)
+    with _STATIC_CACHE_LOCK:
+        if key not in _STATIC_CACHE:
+            _STATIC_CACHE[key] = loader()
+        else:
+            LOG.info("Reusing %s already loaded from %s", kind, path)
+        return _STATIC_CACHE[key]
+
+
+def clear_static_cache() -> None:
+    """Forget the shared static data (for tests)."""
+    with _STATIC_CACHE_LOCK:
+        _STATIC_CACHE.clear()
+
+
+def _read_only(array: np.ndarray) -> np.ndarray:
+    array.setflags(write=False)
+    return array
 
 
 def ned_interp(
@@ -364,13 +403,20 @@ class NudgeTowardObservation(Filter):
 
     def _load_icon_orog(self) -> None:
         """Load the ICON cell centres and native orography from the extpar file,
-        indexed positionally by ICON cell."""
-        ds = xr.open_dataset(self.icon_orog_file)
-        # clat/clon are stored in radians (float32 in extpar); convert in float64.
-        self._lat_icon = np.degrees(ds["clat"].values.astype(np.float64)).ravel()
-        self._lon_icon = np.degrees(ds["clon"].values.astype(np.float64)).ravel()
-        self._icon_orog = ds["topography_c"].values.astype(np.float32).ravel()
-        ds.close()
+        indexed positionally by ICON cell (shared by all instances, see _cached_static)."""
+
+        def load():
+            ds = xr.open_dataset(self.icon_orog_file)
+            # clat/clon are stored in radians (float32 in extpar); convert in float64.
+            lat = _read_only(np.degrees(ds["clat"].values.astype(np.float64)).ravel())
+            lon = _read_only(np.degrees(ds["clon"].values.astype(np.float64)).ravel())
+            orog = _read_only(ds["topography_c"].values.astype(np.float32).ravel())
+            ds.close()
+            return lat, lon, orog
+
+        self._lat_icon, self._lon_icon, self._icon_orog = _cached_static(
+            "ICON cell centres and orography", self.icon_orog_file, load
+        )
         LOG.info(
             "ICON cell centres and native orography loaded: %d cells from %s",
             len(self._lat_icon),
@@ -378,14 +424,17 @@ class NudgeTowardObservation(Filter):
         )
 
     def _project_icon_grid(self) -> None:
-        """Project the ICON grid to LV95 [km] and build the nearest-cell tree."""
+        """Project the ICON grid to LV95 [km] and build the nearest-cell tree
+        (shared by all instances; the transformer is per instance)."""
         self._wgs84_to_lv95 = Transformer.from_crs("EPSG:4326", "EPSG:2056", always_xy=True)
 
-        grid_x, grid_y = self._wgs84_to_lv95.transform(self._lon_icon, self._lat_icon)
-        self._grid_xy_km = np.c_[grid_x, grid_y] / _M_PER_KM
+        def load():
+            grid_x, grid_y = self._wgs84_to_lv95.transform(self._lon_icon, self._lat_icon)
+            grid_xy_km = _read_only(np.c_[grid_x, grid_y] / _M_PER_KM)
+            # Nearest-cell lookup for stations.
+            return grid_xy_km, cKDTree(grid_xy_km)
 
-        # Nearest-cell lookup for stations.
-        self._grid_tree = cKDTree(self._grid_xy_km)
+        self._grid_xy_km, self._grid_tree = _cached_static("ICON grid in LV95", self.icon_orog_file, load)
 
         LOG.info(
             "ICON grid projected to LV95: x=[%.1f, %.1f] km, y=[%.1f, %.1f] km",
@@ -397,31 +446,47 @@ class NudgeTowardObservation(Filter):
 
     def _load_d_eff_cache(self, path: Path) -> dict:
         """Load a d_eff cache file into memory, with
-        indexes for slicing by POI and station."""
+        indexes for slicing by POI and station (shared by all instances, see
+        _cached_static; the max_dist check runs for every instance)."""
         if not path.exists():
             raise FileNotFoundError(
                 f"d_eff cache not found: {path}. Build it with "
                 "scripts/generate_d_eff_cache.py and point d_eff_file (or "
                 "variable_overrides) at it."
             )
-        with xr.open_dataset(path) as ds:
-            self._check_d_eff_cache_max_dist(path, ds.attrs.get("MAX_DIST_KM"))
-            d_eff_poi_full = ds["d_eff_poi"].load()
-            d_eff_sta_full = ds["d_eff_sta"].load()
+        loaded_here = False
+
+        def load():
+            nonlocal loaded_here
+            loaded_here = True
+            with xr.open_dataset(path) as ds:
+                max_dist_km = ds.attrs.get("MAX_DIST_KM")
+                # Checked before reading the arrays, so that a wrong max_dist fails fast.
+                self._check_d_eff_cache_max_dist(path, max_dist_km)
+                d_eff_poi_full = ds["d_eff_poi"].load()
+                d_eff_sta_full = ds["d_eff_sta"].load()
+            _read_only(d_eff_poi_full.values)
+            _read_only(d_eff_sta_full.values)
+            return {
+                "d_eff_poi_full": d_eff_poi_full,
+                "d_eff_sta_full": d_eff_sta_full,
+                "poi_index": pd.Index(d_eff_poi_full["poi"].values),
+                "sta_index": pd.Index(d_eff_poi_full["sta"].values),
+                "poi_set": set(d_eff_poi_full["poi"].values.tolist()),
+                "sta_set": set(d_eff_poi_full["sta"].values.tolist()),
+                "max_dist_km": max_dist_km,
+            }
+
+        cache = _cached_static("d_eff cache", path, load)
+        if not loaded_here:
+            self._check_d_eff_cache_max_dist(path, cache["max_dist_km"])
         LOG.info(
             "d_eff loaded from %s: POI x station %s, station x station %s",
             path,
-            d_eff_poi_full.shape,
-            d_eff_sta_full.shape,
+            cache["d_eff_poi_full"].shape,
+            cache["d_eff_sta_full"].shape,
         )
-        return {
-            "d_eff_poi_full": d_eff_poi_full,
-            "d_eff_sta_full": d_eff_sta_full,
-            "poi_index": pd.Index(d_eff_poi_full["poi"].values),
-            "sta_index": pd.Index(d_eff_poi_full["sta"].values),
-            "poi_set": set(d_eff_poi_full["poi"].values.tolist()),
-            "sta_set": set(d_eff_poi_full["sta"].values.tolist()),
-        }
+        return cache
 
     def _check_d_eff_cache_max_dist(self, path: Path, cache_max_dist_km) -> None:
         """Raise if a variable using the cache at *path* has a max_dist larger

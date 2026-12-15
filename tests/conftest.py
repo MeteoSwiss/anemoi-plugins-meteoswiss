@@ -3,6 +3,11 @@
 import os
 from pathlib import Path
 
+# Import anemoi-transform's filter registry before this package, as anemoi-inference
+# does: its first import loads every plugin entry point, and if that happens while
+# anemoi_plugins_meteoswiss.transform.filters is still being imported, this
+# package's own entries are recorded as errors and cannot be created by name.
+import anemoi.transform.filters  # noqa: F401
 import pytest
 
 

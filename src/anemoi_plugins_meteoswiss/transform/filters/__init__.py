@@ -6,6 +6,7 @@ from .grid import AssignGrid
 from .iconremap import IconRemapToRegLatLon
 from .keep import Keep
 from .nudging import NudgeTowardObservation
+from .per_valid_time import PerValidTime
 from .retrieve_observation import RetrieveObservation
 from .smoothing import GaussianSmoother
 from .time_processing import AverageFluxToCumulativeQuantity
@@ -19,6 +20,7 @@ __all__ = [
     "ModelToPressureLevel",
     "GeopotentialFromHeight",
     "NudgeTowardObservation",
+    "PerValidTime",
     "RetrieveObservation",
     "IconRemapToRegLatLon",
     "GaussianSmoother",

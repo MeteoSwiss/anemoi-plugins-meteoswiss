@@ -46,6 +46,7 @@ clean-observation = "anemoi_plugins_meteoswiss.transform.filters:CleanObservatio
 copy-prognostic-from-forecaster = "anemoi_plugins_meteoswiss.transform.filters:CopyPrognosticFromForecaster"
 nudge-toward-observation = "anemoi_plugins_meteoswiss.transform.filters:NudgeTowardObservation"
 retrieve-observation = "anemoi_plugins_meteoswiss.transform.filters:RetrieveObservation"
+per-valid-time = "anemoi_plugins_meteoswiss.transform.filters:PerValidTime"
 keep = "anemoi_plugins_meteoswiss.transform.filters:Keep"
 
 [project.entry-points."anemoi.transform.filters.fields"]
@@ -54,6 +55,7 @@ gaussian-smoother = "anemoi_plugins_meteoswiss.transform.filters:GaussianSmoothe
 icon-remap-to-reg-lat-lon = "anemoi_plugins_meteoswiss.transform.filters:IconRemapToRegLatLon"
 retrieve-observation = "anemoi_plugins_meteoswiss.transform.filters:RetrieveObservation"
 clean-observation = "anemoi_plugins_meteoswiss.transform.filters:CleanObservation"
+per-valid-time = "anemoi_plugins_meteoswiss.transform.filters:PerValidTime"
 derive-diagnostic = "anemoi_plugins_meteoswiss.transform.filters:DeriveDiagnostic"
 
 [project.entry-points."anemoi.inference.outputs"]
@@ -66,6 +68,8 @@ rea-l-ch1-wind-gust = "anemoi_plugins_meteoswiss.transform.sources:ReaLCh1WindGu
 [project.entry-points."anemoi.inference.inputs"]
 oper-ecmwf-opendata = "anemoi_plugins_meteoswiss.inference.inputs:OperEcmwfOpenDataInput"
 oper-kenda-opendata = "anemoi_plugins_meteoswiss.inference.inputs:OperKendaOpenDataInput"
+with-pre-processors = "anemoi_plugins_meteoswiss.inference.with_pre_processors:WithPreProcessorsInput"
+grib-deaccumulate = "anemoi_plugins_meteoswiss.inference.grib_deaccumulate:GribDeaccumulateInput"
 
 [build-system]
 requires = ["hatchling"]

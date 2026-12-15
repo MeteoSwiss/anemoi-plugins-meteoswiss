@@ -47,7 +47,9 @@ def _sums(fields, dates):
 
 def test_period_sums_within_one_run():
     day = datetime(2024, 1, 1)
-    fields = _totals({day: {day + timedelta(minutes=m): v for m, v in [(110, 4.0), (120, 4.3), (170, 6.9), (180, 7.2)]}})
+    fields = _totals(
+        {day: {day + timedelta(minutes=m): v for m, v in [(110, 4.0), (120, 4.3), (170, 6.9), (180, 7.2)]}}
+    )
     sums, drop = _sums(fields, [day + timedelta(minutes=120), day + timedelta(minutes=180)])
     assert [s.metadata("shortName") for s in sums] == ["TOT_PREC_10M", "TOT_PREC_10M"]
     np.testing.assert_allclose(sums[0].to_numpy(flatten=True), 0.3)

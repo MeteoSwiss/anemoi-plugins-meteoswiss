@@ -132,9 +132,7 @@ def _in_memory_copy(field: ekd.Field) -> ekd.Field:
         ok = False
     if not ok:
         # Describe the time by the valid time alone (the filters only use the valid time).
-        metadata.update(
-            date=int(valid_time.strftime("%Y%m%d")), time=int(valid_time.strftime("%H%M")), step=0
-        )
+        metadata.update(date=int(valid_time.strftime("%Y%m%d")), time=int(valid_time.strftime("%H%M")), step=0)
         copy = ekd.from_source("list-of-dicts", [metadata])[0]
     return copy
 
@@ -233,7 +231,9 @@ class PerValidTime(Filter):
         # Map the results back onto the original fields, keeping the input order.
         merged = {}
         for valid_time in valid_times:
-            originals_here = {_field_key(original_by_copy[id(c)]): original_by_copy[id(c)] for c in copies_by_time[valid_time]}
+            originals_here = {
+                _field_key(original_by_copy[id(c)]): original_by_copy[id(c)] for c in copies_by_time[valid_time]
+            }
             for out in results[valid_time]:
                 if id(out) in original_by_copy:
                     original = original_by_copy[id(out)]

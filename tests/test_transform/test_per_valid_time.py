@@ -106,10 +106,7 @@ def grid_and_stations(tmp_path):
     obs_dir.mkdir()
     for k, t in enumerate(TIMES):
         df = pd.DataFrame(
-            {
-                ECMWF[name]: BACKGROUND[name] + rng.normal(1.0 + k, 0.3, len(sta_ids))
-                for name in NUDGED
-            },
+            {ECMWF[name]: BACKGROUND[name] + rng.normal(1.0 + k, 0.3, len(sta_ids)) for name in NUDGED},
             index=pd.Index(sta_ids, name="station"),
         )
         df["latitude"], df["longitude"], df["elevation"] = st_lat, st_lon, st_elev

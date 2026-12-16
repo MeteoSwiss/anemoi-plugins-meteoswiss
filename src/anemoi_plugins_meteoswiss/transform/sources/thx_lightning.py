@@ -85,6 +85,13 @@ def variable_name(
     )
 
 
+def occurrence_name(count_name: str, threshold: int) -> str:
+    """``LO_..._GE<threshold>`` for the count variable ``LC_...``, e.g. ``LO_8KM_10M_GE1``."""
+    if not count_name.startswith("LC_"):
+        raise ValueError(f"not a lightning count variable: {count_name!r}")
+    return f"LO_{count_name[3:]}_GE{threshold}"
+
+
 class ThxLightning(Source):
     """Lightning strike counts from the raw MeteoSwiss THX archive.
 
@@ -110,6 +117,11 @@ class ThxLightning(Source):
         accumulations tiling the window.
     sub_period : str, optional
         Required for ``maximum`` / ``average``; must divide ``period``.
+    occurrence_threshold : int, optional
+        If set, also output, for every count variable ``LC_...``, the occurrence
+        ``LO_..._GE<threshold>``: 1 where the count is at least ``threshold``,
+        else 0 (NaN where the count is NaN). E.g. ``LO_8KM_10M_GE1``: at least
+        one strike within 8 km in the 10 minutes ending at the date.
     discharge_type : list of str
         ``["CG", "IC"]`` (default), ``["CG"]`` or ``["IC"]``.
     archive_path : str
@@ -134,6 +146,7 @@ class ThxLightning(Source):
         radius_km: float | Sequence[float],
         aggregation: str = "accumulation",
         sub_period: str | None = None,
+        occurrence_threshold: int | None = None,
         discharge_type: Sequence[str] = ("CG", "IC"),
         archive_path: str = DEFAULT_ARCHIVE,
         network_bbox: Sequence[float] = DEFAULT_NETWORK_BBOX,
@@ -170,6 +183,16 @@ class ThxLightning(Source):
                     f"sub_period ({sub_period}) must divide period ({period}) and be shorter"
                 )
 
+        if occurrence_threshold is not None and (
+            isinstance(occurrence_threshold, bool)
+            or not isinstance(occurrence_threshold, int)
+            or occurrence_threshold < 1
+        ):
+            raise ValueError(
+                f"occurrence_threshold must be an integer >= 1, got {occurrence_threshold!r}"
+            )
+        self.occurrence_threshold = occurrence_threshold
+
         if not isinstance(grid_definition, dict) or len(grid_definition) != 1:
             raise ValueError(
                 f"grid_definition must be {{'icon': {{'path': ...}}}} or {{'inca': {{}}}}, got {grid_definition}"
@@ -188,6 +211,11 @@ class ThxLightning(Source):
             variable_name(r, self.period, self.aggregation, self.sub_period)
             for r in self.radii_km
         ]
+        self.occurrence_names = (
+            []
+            if occurrence_threshold is None
+            else [occurrence_name(n, occurrence_threshold) for n in self.names]
+        )
 
     def execute_valid_dates(self, argument: ValidDates) -> ekd.FieldList:
         """Fields for each valid date; called by ``Source.execute`` (anemoi-datasets >= 0.5.38)."""
@@ -196,7 +224,9 @@ class ThxLightning(Source):
         out = []
         valid: datetime
         for valid in argument.dates:
-            self.context.trace(self.emoji, f"{valid} {self.names}")
+            self.context.trace(
+                self.emoji, f"{valid} {self.names + self.occurrence_names}"
+            )
             counts = window_counts(
                 self.archive,
                 valid,
@@ -206,9 +236,14 @@ class ThxLightning(Source):
                 self.sub_period,
             ).astype(np.float32)
             counts[:, self.outside_network] = np.nan
+            fields = list(zip(self.names, counts))
+            if self.occurrence_threshold is not None:
+                occurrence = (counts >= self.occurrence_threshold).astype(np.float32)
+                occurrence[np.isnan(counts)] = np.nan
+                fields += list(zip(self.occurrence_names, occurrence))
 
             start = valid - self.period
-            for name, values in zip(self.names, counts):
+            for name, values in fields:
                 mars = dict(
                     date=int(start.strftime("%Y%m%d")),
                     time=int(start.strftime("%H%M")),

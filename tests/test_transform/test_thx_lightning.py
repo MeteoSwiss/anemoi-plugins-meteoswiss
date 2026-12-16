@@ -12,6 +12,7 @@ import scipy.spatial
 
 from anemoi_plugins_meteoswiss.transform.sources import thx_lightning_core as core
 from anemoi_plugins_meteoswiss.transform.sources.thx_lightning import ThxLightning
+from anemoi_plugins_meteoswiss.transform.sources.thx_lightning import occurrence_name
 from anemoi_plugins_meteoswiss.transform.sources.thx_lightning import variable_name
 
 DAY = date(2025, 8, 1)
@@ -239,8 +240,28 @@ def test_variable_names(radius, period, aggregation, sub, expected):
 
 
 @pytest.mark.parametrize(
+    "count, threshold, expected",
+    [
+        ("LC_8KM_10M", 1, "LO_8KM_10M_GE1"),
+        ("LC_4KM_1H_MAX10M", 2, "LO_4KM_1H_MAX10M_GE2"),
+    ],
+)
+def test_occurrence_names(count, threshold, expected):
+    assert occurrence_name(count, threshold) == expected
+
+
+@pytest.mark.parametrize(
     "kwargs, message",
     [
+        (dict(occurrence_threshold=0), "occurrence_threshold must be an integer >= 1"),
+        (
+            dict(occurrence_threshold=1.5),
+            "occurrence_threshold must be an integer >= 1",
+        ),
+        (
+            dict(occurrence_threshold=True),
+            "occurrence_threshold must be an integer >= 1",
+        ),
         (dict(aggregation="sum"), "aggregation must be one of"),
         (dict(aggregation="maximum"), "requires sub_period"),
         (dict(aggregation="maximum", sub_period="7m"), "must divide period"),
@@ -300,6 +321,59 @@ def test_cells_outside_network_bbox_are_nan(tmp_path):
     values = src.execute([datetime(2025, 8, 1, 1, 0)])[0].to_numpy(flatten=True)
     south = src.grid.latitudes < 46.0
     assert np.isnan(values[south]).all() and (values[~south] == 0).all()
+
+
+def test_occurrence_follows_counts_and_threshold(tmp_path):
+    # Two strikes ~6 km apart: cells within 4 km of both count 2, of one count 1.
+    _write_day(
+        tmp_path,
+        DAY,
+        [
+            _line(datetime(2025, 8, 1, 12, 5), 7.44, 46.95),
+            _line(datetime(2025, 8, 1, 12, 20), 7.52, 46.95),
+        ],
+    )
+    src = ThxLightning(
+        MagicMock(),
+        grid_definition={"inca": {}},
+        period="1h",
+        radius_km=[4, 16],
+        occurrence_threshold=2,
+        archive_path=str(tmp_path),
+        network_bbox=[46.0, 50.2, 0.0, 17.0],
+    )
+    fields = src.execute([datetime(2025, 8, 1, 13, 0)])
+
+    names = [f.metadata("param") for f in fields]
+    assert names == ["LC_4KM_1H", "LC_16KM_1H", "LO_4KM_1H_GE2", "LO_16KM_1H_GE2"]
+    for count_field, occurrence_field in zip(fields[:2], fields[2:]):
+        counts = count_field.to_numpy(flatten=True)
+        occurrence = occurrence_field.to_numpy(flatten=True)
+        assert occurrence.dtype == np.float32
+        outside = np.isnan(counts)
+        assert outside.any() and np.isnan(occurrence[outside]).all()
+        np.testing.assert_array_equal(
+            occurrence[~outside], (counts[~outside] >= 2).astype(np.float32)
+        )
+        assert (counts[~outside] == 1).any()  # a count of 1 stays below the threshold
+        assert occurrence[~outside].max() == 1
+        assert occurrence_field.metadata(namespace="mars")["param"] == (
+            occurrence_field.metadata("param")
+        )
+        assert occurrence_field.metadata("units") == "1"
+
+
+def test_without_threshold_only_counts(tmp_path):
+    _write_day(tmp_path, DAY, [""])
+    src = ThxLightning(
+        MagicMock(),
+        grid_definition={"inca": {}},
+        period="10m",
+        radius_km=[4, 8],
+        archive_path=str(tmp_path),
+    )
+    fields = src.execute([datetime(2025, 8, 1, 1, 0)])
+    assert [f.metadata("param") for f in fields] == ["LC_4KM_10M", "LC_8KM_10M"]
 
 
 def test_grid_tree_has_ckdtree_structure():
